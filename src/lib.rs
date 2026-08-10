@@ -169,6 +169,7 @@ pub(crate) fn parse_session_file_data(
             if let Some(message) = session_event::normalize_message_record(&value)
                 && message.role == session_event::MessageRole::User
                 && !message.content.trim().is_empty()
+                && !is_environment_context_message(&message.content)
             {
                 first_message = Some(message.content);
             }
@@ -209,6 +210,11 @@ pub(crate) fn parse_session_file_data(
         exec_events,
         message_events,
     }))
+}
+
+fn is_environment_context_message(content: &str) -> bool {
+    let content = content.trim();
+    content.starts_with("<environment_context>") && content.ends_with("</environment_context>")
 }
 
 pub fn should_include_row(row: &SessionRow, options: CollectOptions) -> bool {
@@ -726,6 +732,46 @@ mod tests {
 
         assert_eq!(row.first_message, "latest user request");
         assert!(should_include_row(&row, CollectOptions::default()));
+        let _ = fs::remove_file(path);
+    }
+
+    #[test]
+    fn parse_session_file_skips_environment_context_before_the_user_request() {
+        let path = temp_path("response-item-environment-context.jsonl");
+        let meta = json!({
+            "type": "session_meta",
+            "payload": {
+                "id": "environment-context-session",
+                "timestamp": "2026-08-07T08:00:00Z",
+                "cwd": "/repo/demo",
+                "source": "cli",
+                "thread_source": "user"
+            }
+        });
+        let environment = json!({
+            "type": "response_item",
+            "payload": {
+                "type": "message",
+                "role": "user",
+                "content": [{
+                    "type": "input_text",
+                    "text": "<environment_context>\\n  <cwd>/repo/demo</cwd>\\n</environment_context>"
+                }]
+            }
+        });
+        let user = json!({
+            "type": "response_item",
+            "payload": {
+                "type": "message",
+                "role": "user",
+                "content": [{"type": "input_text", "text": "actual user request"}]
+            }
+        });
+        fs::write(&path, format!("{meta}\n{environment}\n{user}\n")).unwrap();
+
+        let row = parse_session_file(&path).unwrap().unwrap();
+
+        assert_eq!(row.first_message, "actual user request");
         let _ = fs::remove_file(path);
     }
 

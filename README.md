@@ -47,7 +47,8 @@ select-codex-session --include-exec
 
 The selector searches session metadata by default. Press `/` to search, `Tab`
 to select metadata or a content scope, and `e` to choose whether the next
-replay shows command-execution entries. See the [manual](MANUAL.md) for every
+replay shows command-execution entries. With `--include-subsessions`, list rows
+are labelled `[MAIN]` or `[SUB]`. See the [manual](MANUAL.md) for every
 key binding and the FTS query syntax.
 
 ## How it works
@@ -97,9 +98,9 @@ The first-message parser supports both Codex rollout record families:
 Subsessions are detected from `session_meta.payload.source.subagent`,
 `thread_source == "subagent"`, or a non-empty `agent_role`.
 
-Version 0.3.1 uses SQLite schema v4. On the next normal refresh, an existing
-schema-v3 index reparses its stable source JSONL files so the updated first
-message parser can populate previously empty summaries.
+Version 0.3.2 uses SQLite schema v5. On the next normal refresh, an existing
+schema-v4 index reparses its stable source JSONL files so the updated first
+message parser can select a real user request after environment metadata.
 
 ## Install and development
 

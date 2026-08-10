@@ -76,12 +76,15 @@ pub(crate) fn build_index(options: &IndexOptions) -> Result<IndexOutcome> {
     };
     let force_all = matches!(
         state,
-        SchemaState::CanonicalV1 { .. } | SchemaState::FtsV2 { .. } | SchemaState::ContentV3 { .. }
+        SchemaState::CanonicalV1 { .. }
+            | SchemaState::FtsV2 { .. }
+            | SchemaState::ContentV3 { .. }
+            | SchemaState::FirstMessageV4 { .. }
     );
     let plan = scan_sources(&root, &stored, mode == IndexMode::Rebuild || force_all)?;
     if force_all && !plan.unstable_paths.is_empty() {
         bail!(
-            "cannot migrate index schema to 4 while {} source files are changing; retry the index refresh",
+            "cannot migrate index schema to 5 while {} source files are changing; retry the index refresh",
             plan.unstable_paths.len()
         );
     }
@@ -96,9 +99,12 @@ pub(crate) fn build_index(options: &IndexOptions) -> Result<IndexOutcome> {
             fts::create_schema(&tx)?;
             fts::FtsSyncMode::Populate
         }
-        (SchemaState::ContentV3 { .. } | SchemaState::Current { .. }, IndexMode::Incremental) => {
-            fts::preflight(&tx)?
-        }
+        (
+            SchemaState::ContentV3 { .. }
+            | SchemaState::FirstMessageV4 { .. }
+            | SchemaState::Current { .. },
+            IndexMode::Incremental,
+        ) => fts::preflight(&tx)?,
         _ => fts::FtsSyncMode::Populate,
     };
     let mut delta = match mode {
@@ -130,6 +136,7 @@ fn choose_mode(state: &SchemaState, root: &Path, rebuild: bool) -> Result<IndexM
         SchemaState::CanonicalV1 { sessions_root }
         | SchemaState::FtsV2 { sessions_root }
         | SchemaState::ContentV3 { sessions_root }
+        | SchemaState::FirstMessageV4 { sessions_root }
         | SchemaState::Current { sessions_root }
             if rebuild || sessions_root.to_string_lossy() != root.to_string_lossy() =>
         {
@@ -138,6 +145,7 @@ fn choose_mode(state: &SchemaState, root: &Path, rebuild: bool) -> Result<IndexM
         SchemaState::CanonicalV1 { .. }
         | SchemaState::FtsV2 { .. }
         | SchemaState::ContentV3 { .. }
+        | SchemaState::FirstMessageV4 { .. }
         | SchemaState::Current { .. } => Ok(IndexMode::Incremental),
         SchemaState::Future { version } => bail!(
             "index schema version {version} is newer than supported version {}; refusing to overwrite it",
@@ -264,12 +272,12 @@ mod tests {
             connection
                 .query_row("PRAGMA user_version", [], |row| row.get::<_, i64>(0))
                 .unwrap(),
-            4
+            5
         );
     }
 
     #[test]
-    fn schema_v3_refreshes_unchanged_sources_for_the_new_message_parser() {
+    fn schema_v4_refreshes_unchanged_sources_for_the_first_message_parser() {
         let fixture = SessionFixture::new();
         fixture.write_named_session("session.jsonl", "legacy user request", false);
         let db = fixture.path("index.sqlite3");
@@ -279,7 +287,7 @@ mod tests {
         conn.execute_batch(
             "UPDATE sessions
              SET first_message = '', has_nonempty_first_message = 0;
-             PRAGMA user_version = 3;",
+             PRAGMA user_version = 4;",
         )
         .unwrap();
         drop(conn);
@@ -298,7 +306,7 @@ mod tests {
         assert_eq!(
             conn.query_row("PRAGMA user_version", [], |row| row.get::<_, i64>(0))
                 .unwrap(),
-            4
+            5
         );
     }
 
@@ -687,7 +695,7 @@ mod tests {
         assert_eq!(
             conn.query_row("PRAGMA user_version", [], |row| row.get::<_, i64>(0))
                 .unwrap(),
-            4
+            5
         );
     }
 
@@ -937,7 +945,7 @@ mod tests {
 
         let future_db = fixture.path("future.sqlite3");
         let conn = Connection::open(&future_db).unwrap();
-        conn.execute_batch("PRAGMA user_version = 5;").unwrap();
+        conn.execute_batch("PRAGMA user_version = 6;").unwrap();
         drop(conn);
         let mut future_options = options(&fixture, future_db);
         future_options.rebuild = true;

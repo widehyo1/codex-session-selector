@@ -224,8 +224,9 @@ impl SearchIndex {
             | SchemaState::CanonicalV1 { .. }
             | SchemaState::FtsV2 { .. }
             | SchemaState::ContentV3 { .. }
-            | SchemaState::Unknown { version: 0..=3, .. } => bail!(
-                "search index schema 4 is required; refresh the index or run `select-codex-session index`"
+            | SchemaState::FirstMessageV4 { .. }
+            | SchemaState::Unknown { version: 0..=4, .. } => bail!(
+                "search index schema 5 is required; refresh the index or run `select-codex-session index`"
             ),
             SchemaState::Future { version } => bail!(
                 "index schema version {version} is newer than supported version {}; refusing to open it",
@@ -246,6 +247,10 @@ impl SearchIndex {
             .into_iter()
             .map(|hit| hit.row)
             .collect())
+    }
+
+    pub(crate) fn includes_subsessions(&self) -> bool {
+        self.view.include_subsessions
     }
 
     pub(crate) fn search_content(

@@ -1,9 +1,16 @@
 # Changelog
 
-## 0.3.1 - Unreleased
+## 0.3.2
+
+- Prefix selector rows with `[MAIN]` or `[SUB]` when `--include-subsessions`
+  is active.
+
+## 0.3.1
 
 - Extract the first user message from Codex CLI v0.98.0+ `response_item`
   records (`payload.type = "message"`, `role = "user"`), in addition to the
   legacy `event_msg` `user_message` format.
 - Keep those sessions visible under the selector's default non-empty-message
   filter after their next index refresh.
+- Skip an initial `<environment_context>` message so session summaries show the
+  first actual user request; schema v5 refreshes existing summaries.

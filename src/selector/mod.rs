@@ -66,6 +66,7 @@ pub(crate) struct SelectorApp {
     search_index: SearchIndex,
     all_rows: Vec<SessionRow>,
     total_rows: usize,
+    show_subsession_badges: bool,
     filtered: Vec<SessionRow>,
     list_state: ListState,
     query: String,
@@ -86,6 +87,7 @@ impl SelectorApp {
     pub(crate) fn new(search_index: SearchIndex, exec_visibility: ExecVisibility) -> Result<Self> {
         let filtered = search_index.all_sessions()?;
         let total_rows = filtered.len();
+        let show_subsession_badges = search_index.includes_subsessions();
         let mut list_state = ListState::default();
         if !filtered.is_empty() {
             list_state.select(Some(0));
@@ -95,6 +97,7 @@ impl SelectorApp {
             search_index,
             all_rows: filtered.clone(),
             total_rows,
+            show_subsession_badges,
             filtered,
             list_state,
             query: String::new(),
@@ -495,7 +498,13 @@ fn render_list(frame: &mut Frame, area: Rect, app: &mut SelectorApp) {
     let items: Vec<ListItem> = app
         .filtered
         .iter()
-        .map(|row| ListItem::new(metadata_line(row, app.metadata_scroll)))
+        .map(|row| {
+            ListItem::new(metadata_line(
+                row,
+                app.show_subsession_badges,
+                app.metadata_scroll,
+            ))
+        })
         .collect();
 
     let title = if app.mode == Mode::Search {
@@ -679,13 +688,22 @@ fn render_help(frame: &mut Frame) {
     frame.render_widget(help, area);
 }
 
-fn metadata_line(row: &SessionRow, scroll: usize) -> Line<'static> {
-    let segments = metadata_segments(row);
+fn metadata_line(row: &SessionRow, show_subsession_badge: bool, scroll: usize) -> Line<'static> {
+    let segments = metadata_segments(row, show_subsession_badge);
     scrolled_segments(&segments, scroll)
 }
 
-fn metadata_segments(row: &SessionRow) -> Vec<(String, Style)> {
-    vec![
+fn metadata_segments(row: &SessionRow, show_subsession_badge: bool) -> Vec<(String, Style)> {
+    let mut segments = Vec::new();
+    if show_subsession_badge {
+        let (label, style) = if row.is_subsession {
+            ("[SUB] ", Style::default().fg(Color::Yellow))
+        } else {
+            ("[MAIN] ", Style::default().fg(Color::Cyan))
+        };
+        segments.push((label.to_string(), style));
+    }
+    segments.extend([
         (
             dash_empty(&session_date(row)).to_string(),
             Style::default().fg(Color::Cyan),
@@ -705,12 +723,13 @@ fn metadata_segments(row: &SessionRow) -> Vec<(String, Style)> {
             dash_empty(row.repository_url.as_deref().unwrap_or_default()).to_string(),
             Style::default().fg(Color::Magenta),
         ),
-    ]
+    ]);
+    segments
 }
 
 #[cfg(test)]
-fn metadata_plain(row: &SessionRow) -> String {
-    metadata_segments(row)
+fn metadata_plain(row: &SessionRow, show_subsession_badge: bool) -> String {
+    metadata_segments(row, show_subsession_badge)
         .into_iter()
         .map(|(text, _)| text)
         .collect::<Vec<_>>()
@@ -858,9 +877,60 @@ mod tests {
         let rows = sample_rows();
 
         assert_eq!(
-            metadata_plain(&rows[1]),
+            metadata_plain(&rows[1], false),
             "2026-05-28 | /repo/beta | feature/search | https://git.example/beta.git"
         );
+    }
+
+    #[test]
+    fn metadata_badges_are_shown_only_when_subsessions_are_included() {
+        let mut rows = sample_rows();
+        rows[1].is_subsession = true;
+
+        assert_eq!(
+            metadata_plain(&rows[0], false),
+            "2026-05-27 | /repo/alpha | main | https://git.example/alpha.git"
+        );
+        assert_eq!(
+            metadata_plain(&rows[0], true),
+            "[MAIN] 2026-05-27 | /repo/alpha | main | https://git.example/alpha.git"
+        );
+        assert_eq!(
+            metadata_plain(&rows[1], true),
+            "[SUB] 2026-05-28 | /repo/beta | feature/search | https://git.example/beta.git"
+        );
+    }
+
+    #[test]
+    fn selector_app_shows_badges_only_for_an_include_subsessions_view() {
+        let fixture = SessionFixture::new();
+        fixture.write_named_session("main.jsonl", "main task", false);
+        fixture.write_named_session("sub.jsonl", "sub task", true);
+        let db = fixture.path("index.sqlite3");
+        build_index(&IndexOptions {
+            output: db.clone(),
+            sessions_root: fixture.sessions_root(),
+            rebuild: false,
+            include_subsessions: false,
+            include_empty_messages: false,
+            include_exec: false,
+        })
+        .unwrap();
+
+        let default_index = SearchIndex::open(&db, SessionView::default()).unwrap();
+        let default_app = SelectorApp::new(default_index, ExecVisibility::Hidden).unwrap();
+        assert!(!default_app.show_subsession_badges);
+
+        let included_index = SearchIndex::open(
+            &db,
+            SessionView {
+                include_subsessions: true,
+                include_empty_messages: false,
+            },
+        )
+        .unwrap();
+        let included_app = SelectorApp::new(included_index, ExecVisibility::Hidden).unwrap();
+        assert!(included_app.show_subsession_badges);
     }
 
     #[test]
@@ -891,7 +961,7 @@ mod tests {
     #[test]
     fn scrolled_segments_preserve_text_after_horizontal_offset() {
         let rows = sample_rows();
-        let line = scrolled_segments(&metadata_segments(&rows[1]), 13);
+        let line = scrolled_segments(&metadata_segments(&rows[1], false), 13);
         let text = line
             .spans
             .into_iter()
