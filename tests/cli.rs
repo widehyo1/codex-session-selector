@@ -109,7 +109,7 @@ fn index_help_lists_legacy_recorder_options() {
 }
 
 #[test]
-fn index_creates_schema_v3_with_content_fts() {
+fn index_creates_schema_v4_with_content_fts() {
     let fixture = Fixture::new();
     fixture.write_session("normal.jsonl", "증분 인덱스 확인");
     let output = stdout(fixture.index().output().unwrap());
@@ -122,7 +122,7 @@ fn index_creates_schema_v3_with_content_fts() {
     assert_eq!(
         conn.query_row("PRAGMA user_version", [], |row| row.get::<_, i64>(0))
             .unwrap(),
-        3
+        4
     );
     assert_eq!(
         conn.query_row("SELECT count(*) FROM sessions_fts", [], |row| row
@@ -174,7 +174,7 @@ fn selector_no_refresh_rejects_schema_v1_with_action() {
         .unwrap();
     assert!(!output.status.success());
     assert!(String::from_utf8_lossy(&output.stderr).contains(
-        "search index schema 3 is required; refresh the index or run `select-codex-session index`"
+        "search index schema 4 is required; refresh the index or run `select-codex-session index`"
     ));
 }
 

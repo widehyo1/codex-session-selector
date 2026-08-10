@@ -165,17 +165,13 @@ pub(crate) fn parse_session_file_data(
             });
         }
 
-        if first_message.is_none()
-            && record_type == Some("event_msg")
-            && payload.get("type").and_then(Value::as_str) == Some("user_message")
-        {
-            first_message = Some(
-                payload
-                    .get("message")
-                    .and_then(Value::as_str)
-                    .unwrap_or_default()
-                    .to_string(),
-            );
+        if first_message.is_none() {
+            if let Some(message) = session_event::normalize_message_record(&value)
+                && message.role == session_event::MessageRole::User
+                && !message.content.trim().is_empty()
+            {
+                first_message = Some(message.content);
+            }
         }
 
         if include_exec {
@@ -700,6 +696,36 @@ mod tests {
         assert_eq!(row.first_message, "real user request");
         assert!(!row.is_subsession);
 
+        let _ = fs::remove_file(path);
+    }
+
+    #[test]
+    fn parse_session_file_extracts_first_message_from_response_item_user_message() {
+        let path = temp_path("response-item-user.jsonl");
+        let meta = json!({
+            "type": "session_meta",
+            "payload": {
+                "id": "response-item-session",
+                "timestamp": "2026-08-07T08:00:00Z",
+                "cwd": "/repo/demo",
+                "source": "cli",
+                "thread_source": "user"
+            }
+        });
+        let user = json!({
+            "type": "response_item",
+            "payload": {
+                "type": "message",
+                "role": "user",
+                "content": [{"type": "input_text", "text": "latest user request"}]
+            }
+        });
+        fs::write(&path, format!("{meta}\n{user}\n")).unwrap();
+
+        let row = parse_session_file(&path).unwrap().unwrap();
+
+        assert_eq!(row.first_message, "latest user request");
+        assert!(should_include_row(&row, CollectOptions::default()));
         let _ = fs::remove_file(path);
     }
 

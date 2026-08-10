@@ -223,8 +223,9 @@ impl SearchIndex {
             | SchemaState::Legacy
             | SchemaState::CanonicalV1 { .. }
             | SchemaState::FtsV2 { .. }
-            | SchemaState::Unknown { version: 0..=2, .. } => bail!(
-                "search index schema 3 is required; refresh the index or run `select-codex-session index`"
+            | SchemaState::ContentV3 { .. }
+            | SchemaState::Unknown { version: 0..=3, .. } => bail!(
+                "search index schema 4 is required; refresh the index or run `select-codex-session index`"
             ),
             SchemaState::Future { version } => bail!(
                 "index schema version {version} is newer than supported version {}; refusing to open it",

@@ -8,9 +8,10 @@ use rusqlite::{Connection, Transaction, params};
 
 use super::fts;
 
-pub(crate) const SCHEMA_VERSION: i64 = 3;
+pub(crate) const SCHEMA_VERSION: i64 = 4;
 const CANONICAL_V1_VERSION: i64 = 1;
 const FTS_V2_VERSION: i64 = 2;
+const CONTENT_V3_VERSION: i64 = 3;
 
 pub(crate) const TABLE_DDL: &str = r#"
 CREATE TABLE index_metadata (
@@ -86,6 +87,7 @@ pub(crate) enum SchemaState {
     Legacy,
     CanonicalV1 { sessions_root: PathBuf },
     FtsV2 { sessions_root: PathBuf },
+    ContentV3 { sessions_root: PathBuf },
     Current { sessions_root: PathBuf },
     Future { version: i64 },
     Unknown { version: i64, reason: String },
@@ -115,6 +117,7 @@ pub(crate) fn detect_schema(conn: &Connection) -> Result<SchemaState> {
     let validation = match version {
         CANONICAL_V1_VERSION => validate_v1(conn, &tables).and_then(|()| current_root(conn)),
         FTS_V2_VERSION => validate_v2(conn, &tables).and_then(|()| current_root(conn)),
+        CONTENT_V3_VERSION => validate_current(conn, &tables).and_then(|()| current_root(conn)),
         SCHEMA_VERSION => validate_current(conn, &tables).and_then(|()| current_root(conn)),
         _ => {
             return Ok(SchemaState::Unknown {
@@ -128,6 +131,9 @@ pub(crate) fn detect_schema(conn: &Connection) -> Result<SchemaState> {
             Ok(SchemaState::CanonicalV1 { sessions_root })
         }
         Ok(sessions_root) if version == FTS_V2_VERSION => Ok(SchemaState::FtsV2 { sessions_root }),
+        Ok(sessions_root) if version == CONTENT_V3_VERSION => {
+            Ok(SchemaState::ContentV3 { sessions_root })
+        }
         Ok(sessions_root) => Ok(SchemaState::Current { sessions_root }),
         Err(error) => Ok(SchemaState::Unknown {
             version,
@@ -804,10 +810,10 @@ mod tests {
     #[test]
     fn future_schema_is_classified_without_inspection() {
         let conn = Connection::open_in_memory().unwrap();
-        conn.execute_batch("PRAGMA user_version = 4;").unwrap();
+        conn.execute_batch("PRAGMA user_version = 5;").unwrap();
         assert_eq!(
             detect_schema(&conn).unwrap(),
-            SchemaState::Future { version: 4 }
+            SchemaState::Future { version: 5 }
         );
     }
 
@@ -848,7 +854,7 @@ mod tests {
     }
 
     #[test]
-    fn schema_v3_uses_contentless_delete_with_expected_columns() {
+    fn schema_v3_is_detected_as_a_parser_refresh_migration() {
         let mut conn = Connection::open_in_memory().unwrap();
         let tx = conn.transaction().unwrap();
         create_schema(&tx).unwrap();
@@ -858,6 +864,28 @@ mod tests {
         )
         .unwrap();
         tx.execute_batch("PRAGMA user_version = 3;").unwrap();
+        tx.commit().unwrap();
+
+        assert_eq!(
+            detect_schema(&conn).unwrap(),
+            SchemaState::ContentV3 {
+                sessions_root: PathBuf::from("/tmp/sessions")
+            }
+        );
+        assert!(!user_tables(&conn).unwrap().contains("sessions_fts_content"));
+    }
+
+    #[test]
+    fn schema_v4_uses_contentless_delete_with_expected_columns() {
+        let mut conn = Connection::open_in_memory().unwrap();
+        let tx = conn.transaction().unwrap();
+        create_schema(&tx).unwrap();
+        tx.execute(
+            "INSERT INTO index_metadata(singleton, sessions_root) VALUES (1, '/tmp/sessions')",
+            [],
+        )
+        .unwrap();
+        tx.execute_batch("PRAGMA user_version = 4;").unwrap();
         tx.commit().unwrap();
 
         assert_eq!(
