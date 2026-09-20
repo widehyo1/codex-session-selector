@@ -98,9 +98,9 @@ The first-message parser supports both Codex rollout record families:
 Subsessions are detected from `session_meta.payload.source.subagent`,
 `thread_source == "subagent"`, or a non-empty `agent_role`.
 
-Version 0.3.2 uses SQLite schema v5. On the next normal refresh, an existing
-schema-v4 index reparses its stable source JSONL files so the updated first
-message parser can select a real user request after environment metadata.
+Version 0.3.3 uses SQLite schema v6. On the next normal refresh, an existing
+schema-v5 index reparses its stable source JSONL files so automatic AGENTS.md
+and environment instructions cannot replace the first actual user request.
 
 ## Install and development
 

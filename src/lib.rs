@@ -123,7 +123,7 @@ pub(crate) fn parse_session_file_data(
         fs::File::open(path).with_context(|| format!("failed to open {}", path.display()))?;
     let reader = BufReader::new(file);
     let mut meta: Option<SessionRow> = None;
-    let mut first_message: Option<String> = None;
+    let mut best_first_user_message = None;
     let mut exec_events: Vec<ExecEvent> = Vec::new();
     let mut message_events = Vec::new();
     let mut exec_by_call_id: HashMap<String, usize> = HashMap::new();
@@ -165,13 +165,11 @@ pub(crate) fn parse_session_file_data(
             });
         }
 
-        if first_message.is_none()
-            && let Some(message) = session_event::normalize_message_record(&value)
-            && message.role == session_event::MessageRole::User
-            && !message.content.trim().is_empty()
-            && !is_environment_context_message(&message.content)
+        if let Some(candidate) = session_event::first_user_message_candidate(&value)
+            && !candidate.content.trim().is_empty()
         {
-            first_message = Some(message.content);
+            best_first_user_message =
+                prefer_first_user_message(best_first_user_message, line_number, candidate);
         }
 
         if include_exec {
@@ -191,16 +189,14 @@ pub(crate) fn parse_session_file_data(
                 });
             }
         }
-
-        if !include_exec && meta.is_some() && first_message.is_some() {
-            break;
-        }
     }
 
     let Some(mut row) = meta else {
         return Ok(None);
     };
-    row.first_message = first_message.unwrap_or_default();
+    row.first_message = best_first_user_message
+        .map(|(_, candidate)| candidate.content)
+        .unwrap_or_default();
     for event in &mut exec_events {
         event.session_id = row.id.clone();
     }
@@ -211,9 +207,15 @@ pub(crate) fn parse_session_file_data(
     }))
 }
 
-fn is_environment_context_message(content: &str) -> bool {
-    let content = content.trim();
-    content.starts_with("<environment_context>") && content.ends_with("</environment_context>")
+fn prefer_first_user_message(
+    current: Option<(usize, session_event::FirstUserMessageCandidate)>,
+    line: usize,
+    next: session_event::FirstUserMessageCandidate,
+) -> Option<(usize, session_event::FirstUserMessageCandidate)> {
+    match current {
+        Some(current) if current.1.confidence >= next.confidence => Some(current),
+        _ => Some((line, next)),
+    }
 }
 
 pub fn should_include_row(row: &SessionRow, options: CollectOptions) -> bool {
@@ -752,6 +754,9 @@ mod tests {
             "payload": {
                 "type": "message",
                 "role": "user",
+                "internal_chat_message_metadata_passthrough": {
+                    "content_item_kinds": ["environments.environment_context"]
+                },
                 "content": [{
                     "type": "input_text",
                     "text": "<environment_context>\\n  <cwd>/repo/demo</cwd>\\n</environment_context>"
@@ -763,6 +768,9 @@ mod tests {
             "payload": {
                 "type": "message",
                 "role": "user",
+                "internal_chat_message_metadata_passthrough": {
+                    "content_item_kinds": ["user.text"]
+                },
                 "content": [{"type": "input_text", "text": "actual user request"}]
             }
         });
@@ -771,6 +779,29 @@ mod tests {
         let row = parse_session_file(&path).unwrap().unwrap();
 
         assert_eq!(row.first_message, "actual user request");
+        let _ = fs::remove_file(path);
+    }
+
+    #[test]
+    fn parse_session_file_prefers_confirmed_message_over_fallback() {
+        let path = temp_path("first-user-priority.jsonl");
+        let meta = json!({"type": "session_meta", "payload": {
+            "id": "priority-session", "timestamp": "2026-09-13T00:00:00Z", "cwd": "/repo"
+        }});
+        let fallback = json!({"type": "response_item", "payload": {
+            "type": "message", "role": "user",
+            "content": [{"type": "input_text", "text": "unmarked request"}]
+        }});
+        let confirmed = json!({"type": "event_msg", "payload": {
+            "type": "item_completed", "item": {"type": "UserMessage", "content": [
+                {"type": "text", "text": "confirmed request"}
+            ]}
+        }});
+        fs::write(&path, format!("{meta}\n{fallback}\n{confirmed}\n")).unwrap();
+        assert_eq!(
+            parse_session_file(&path).unwrap().unwrap().first_message,
+            "confirmed request"
+        );
         let _ = fs::remove_file(path);
     }
 

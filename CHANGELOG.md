@@ -1,5 +1,12 @@
 # Changelog
 
+## 0.3.3
+
+- Select the first verified user request rather than automatic `AGENTS.md` or
+  environment instructions in newer session logs.
+- Normal indexing upgrades schema-v5 indexes and reparses stable sources to
+  repair stored first-message summaries.
+
 ## 0.3.2
 
 - Prefix selector rows with `[MAIN]` or `[SUB]` when `--include-subsessions`

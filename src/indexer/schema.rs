@@ -8,11 +8,12 @@ use rusqlite::{Connection, Transaction, params};
 
 use super::fts;
 
-pub(crate) const SCHEMA_VERSION: i64 = 5;
+pub(crate) const SCHEMA_VERSION: i64 = 6;
 const CANONICAL_V1_VERSION: i64 = 1;
 const FTS_V2_VERSION: i64 = 2;
 const CONTENT_V3_VERSION: i64 = 3;
 const FIRST_MESSAGE_V4_VERSION: i64 = 4;
+const FIRST_MESSAGE_V5_VERSION: i64 = 5;
 
 pub(crate) const TABLE_DDL: &str = r#"
 CREATE TABLE index_metadata (
@@ -90,6 +91,7 @@ pub(crate) enum SchemaState {
     FtsV2 { sessions_root: PathBuf },
     ContentV3 { sessions_root: PathBuf },
     FirstMessageV4 { sessions_root: PathBuf },
+    FirstMessageV5 { sessions_root: PathBuf },
     Current { sessions_root: PathBuf },
     Future { version: i64 },
     Unknown { version: i64, reason: String },
@@ -123,6 +125,9 @@ pub(crate) fn detect_schema(conn: &Connection) -> Result<SchemaState> {
         FIRST_MESSAGE_V4_VERSION => {
             validate_current(conn, &tables).and_then(|()| current_root(conn))
         }
+        FIRST_MESSAGE_V5_VERSION => {
+            validate_current(conn, &tables).and_then(|()| current_root(conn))
+        }
         SCHEMA_VERSION => validate_current(conn, &tables).and_then(|()| current_root(conn)),
         _ => {
             return Ok(SchemaState::Unknown {
@@ -141,6 +146,9 @@ pub(crate) fn detect_schema(conn: &Connection) -> Result<SchemaState> {
         }
         Ok(sessions_root) if version == FIRST_MESSAGE_V4_VERSION => {
             Ok(SchemaState::FirstMessageV4 { sessions_root })
+        }
+        Ok(sessions_root) if version == FIRST_MESSAGE_V5_VERSION => {
+            Ok(SchemaState::FirstMessageV5 { sessions_root })
         }
         Ok(sessions_root) => Ok(SchemaState::Current { sessions_root }),
         Err(error) => Ok(SchemaState::Unknown {
@@ -818,10 +826,10 @@ mod tests {
     #[test]
     fn future_schema_is_classified_without_inspection() {
         let conn = Connection::open_in_memory().unwrap();
-        conn.execute_batch("PRAGMA user_version = 6;").unwrap();
+        conn.execute_batch("PRAGMA user_version = 7;").unwrap();
         assert_eq!(
             detect_schema(&conn).unwrap(),
-            SchemaState::Future { version: 6 }
+            SchemaState::Future { version: 7 }
         );
     }
 
@@ -906,7 +914,7 @@ mod tests {
     }
 
     #[test]
-    fn schema_v5_uses_contentless_delete_with_expected_columns() {
+    fn schema_v5_is_detected_as_a_first_message_refresh_migration() {
         let mut conn = Connection::open_in_memory().unwrap();
         let tx = conn.transaction().unwrap();
         create_schema(&tx).unwrap();
@@ -920,7 +928,7 @@ mod tests {
 
         assert_eq!(
             detect_schema(&conn).unwrap(),
-            SchemaState::Current {
+            SchemaState::FirstMessageV5 {
                 sessions_root: PathBuf::from("/tmp/sessions")
             }
         );

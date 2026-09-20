@@ -1,6 +1,6 @@
 [package]
 name = "codex-session-selector"
-version = "0.3.2"
+version = "0.3.3"
 autobins = false
 edition = "2024"
 rust-version = "1.97"

@@ -30,6 +30,79 @@ pub(crate) struct NormalizedMessage {
     pub content: String,
 }
 
+#[derive(Debug, Clone, Copy, PartialEq, Eq, PartialOrd, Ord)]
+pub(crate) enum FirstUserMessageConfidence {
+    Fallback,
+    Legacy,
+    Confirmed,
+}
+
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub(crate) struct FirstUserMessageCandidate {
+    pub confidence: FirstUserMessageConfidence,
+    pub content: String,
+}
+
+pub(crate) fn first_user_message_candidate(value: &Value) -> Option<FirstUserMessageCandidate> {
+    let kind = value.get("type").and_then(Value::as_str)?;
+    let payload = value.get("payload")?;
+    match (kind, payload.get("type").and_then(Value::as_str)) {
+        ("response_item", Some("message"))
+            if payload.get("role").and_then(Value::as_str) == Some("user") =>
+        {
+            let content = input_text_content(payload.get("content")?);
+            let metadata =
+                payload.pointer("/internal_chat_message_metadata_passthrough/content_item_kinds");
+            let confidence = match metadata {
+                Some(Value::Array(kinds))
+                    if kinds.iter().any(|kind| kind.as_str() == Some("user.text")) =>
+                {
+                    FirstUserMessageConfidence::Confirmed
+                }
+                Some(_) => return None,
+                None => FirstUserMessageConfidence::Fallback,
+            };
+            Some(FirstUserMessageCandidate {
+                confidence,
+                content,
+            })
+        }
+        ("event_msg", Some("item_completed"))
+            if payload.pointer("/item/type").and_then(Value::as_str) == Some("UserMessage") =>
+        {
+            Some(FirstUserMessageCandidate {
+                confidence: FirstUserMessageConfidence::Confirmed,
+                content: text_content(payload.pointer("/item/content")?),
+            })
+        }
+        ("event_msg", Some("user_message")) => Some(FirstUserMessageCandidate {
+            confidence: FirstUserMessageConfidence::Legacy,
+            content: payload.get("message")?.as_str()?.to_owned(),
+        }),
+        _ => None,
+    }
+}
+
+fn input_text_content(value: &Value) -> String {
+    content_by_type(value, "input_text")
+}
+
+fn text_content(value: &Value) -> String {
+    content_by_type(value, "text")
+}
+
+fn content_by_type(value: &Value, expected_type: &str) -> String {
+    value
+        .as_array()
+        .into_iter()
+        .flatten()
+        .filter(|item| item.get("type").and_then(Value::as_str) == Some(expected_type))
+        .filter_map(|item| item.get("text").and_then(Value::as_str))
+        .filter(|text| !text.trim().is_empty())
+        .collect::<Vec<_>>()
+        .join("\n")
+}
+
 pub(crate) fn normalize_message_record(value: &Value) -> Option<NormalizedMessage> {
     let (kind, payload) = match value.get("type").and_then(Value::as_str) {
         Some("event_msg") | Some("response_item") => (
@@ -101,5 +174,54 @@ fn valid_phase(value: &Value) -> Option<Option<String>> {
         None | Some(Value::Null) => Some(None),
         Some(Value::String(phase)) => Some(Some(phase.clone())),
         Some(_) => None,
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use serde_json::json;
+
+    use super::*;
+
+    #[test]
+    fn response_item_user_text_is_confirmed() {
+        let value = json!({"type": "response_item", "payload": {
+            "type": "message", "role": "user",
+            "internal_chat_message_metadata_passthrough": {"content_item_kinds": ["user.text"]},
+            "content": [{"type": "input_text", "text": "first"}, {"type": "input_text", "text": "second"}]
+        }});
+        assert_eq!(
+            first_user_message_candidate(&value),
+            Some(FirstUserMessageCandidate {
+                confidence: FirstUserMessageConfidence::Confirmed,
+                content: "first\nsecond".to_owned(),
+            })
+        );
+    }
+
+    #[test]
+    fn instructions_are_not_first_user_message_candidates() {
+        let value = json!({"type": "response_item", "payload": {
+            "type": "message", "role": "user",
+            "internal_chat_message_metadata_passthrough": {"content_item_kinds": ["agents_md.instructions"]},
+            "content": [{"type": "input_text", "text": "do not select"}]
+        }});
+        assert_eq!(first_user_message_candidate(&value), None);
+    }
+
+    #[test]
+    fn item_completed_user_message_is_confirmed() {
+        let value = json!({"type": "event_msg", "payload": {
+            "type": "item_completed", "item": {"type": "UserMessage", "content": [
+                {"type": "text", "text": "actual request"}
+            ]}
+        }});
+        assert_eq!(
+            first_user_message_candidate(&value),
+            Some(FirstUserMessageCandidate {
+                confidence: FirstUserMessageConfidence::Confirmed,
+                content: "actual request".to_owned(),
+            })
+        );
     }
 }

@@ -126,7 +126,7 @@ record-codex-session-info ARGS  -> select-codex-session index ARGS
 codex-replay-tui ARGS           -> select-codex-session replay ARGS
 ```
 
-The crate uses `rusqlite 0.40.1` with bundled SQLite. Schema v5 contains the
+The crate uses `rusqlite 0.40.1` with bundled SQLite. Schema v6 contains the
 STRICT tables `index_metadata`, `source_files`, `sessions`, `exec_events`, and
 `message_events`, plus a contentless-delete FTS5 index. Source, session, event,
 and message keys remain stable across ordinary incremental updates; rebuilds,
@@ -134,6 +134,6 @@ renames, root changes, and legacy migrations may assign new keys.
 
 All writes validate foreign keys and SQLite integrity inside one immediate
 transaction. A dirty or inconsistent FTS index is rebuilt without replacing
-canonical session keys. `--no-refresh` requires schema v5. An older index is
+canonical session keys. `--no-refresh` requires schema v6. An older index is
 migrated by a normal refresh; an unknown schema requires `index --rebuild`,
 and a newer schema is never overwritten.
