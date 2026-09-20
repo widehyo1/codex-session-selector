@@ -120,7 +120,14 @@ pub(crate) fn build_index(options: &IndexOptions) -> Result<IndexOutcome> {
     }
     fts::verify_invariants(&tx, fts_mode != fts::FtsSyncMode::Delta)?;
     fts::mark_clean(&tx)?;
-    store::verify_invariants(&tx)?;
+    let quick_check = options.quick_check
+        || mode == IndexMode::Rebuild
+        || force_all
+        || fts_mode != fts::FtsSyncMode::Delta
+        || !plan.new_sources.is_empty()
+        || !plan.changed_sources.is_empty()
+        || !plan.deleted_paths.is_empty();
+    store::verify_invariants(&tx, quick_check)?;
     store::set_schema_version(&tx)?;
     let counts = store::query_counts(&tx)?;
     tx.commit()?;
@@ -250,6 +257,7 @@ mod tests {
             output: db,
             sessions_root: fixture.sessions_root(),
             rebuild: false,
+            quick_check: false,
             include_subsessions: false,
             include_empty_messages: false,
             include_exec: false,
@@ -442,6 +450,40 @@ mod tests {
                 .unwrap()
         };
         assert_eq!(after_exec_keys, exec_keys);
+    }
+
+    #[test]
+    fn unchanged_refresh_skips_quick_check_unless_requested() {
+        let fixture = SessionFixture::new();
+        fixture.write_session_with_exec();
+        let db = fixture.path("index.sqlite3");
+        let mut options = options(&fixture, db.clone());
+        build_index(&options).unwrap();
+
+        // A CHECK violation detected by quick_check, but not by the remaining
+        // relational checks. Keep FTS clean to exercise the unchanged path.
+        let conn = Connection::open(&db).unwrap();
+        conn.execute_batch(
+            "PRAGMA ignore_check_constraints = ON;
+             UPDATE sessions SET is_subsession = 2;
+             UPDATE fts_sync_state SET dirty = 0;",
+        )
+        .unwrap();
+        drop(conn);
+
+        let outcome = build_index(&options).unwrap();
+        assert_eq!(outcome.summary.parsed_files, 0);
+        assert_eq!(outcome.delta, IndexDelta::default());
+
+        options.quick_check = true;
+        let error = build_index(&options).unwrap_err();
+        assert!(error.to_string().contains("SQLite quick check failed"));
+
+        // Changed input must still trigger quick_check without the option.
+        options.quick_check = false;
+        fixture.write_named_session("new.jsonl", "new session", false);
+        let error = build_index(&options).unwrap_err();
+        assert!(error.to_string().contains("SQLite quick check failed"));
     }
 
     #[test]

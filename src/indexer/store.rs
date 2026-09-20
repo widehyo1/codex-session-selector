@@ -514,15 +514,17 @@ fn record_session_deletion(
     Ok(())
 }
 
-pub(crate) fn verify_invariants(tx: &Transaction<'_>) -> Result<()> {
+pub(crate) fn verify_invariants(tx: &Transaction<'_>, quick_check: bool) -> Result<()> {
     let mut foreign_keys = tx.prepare("PRAGMA foreign_key_check")?;
     if foreign_keys.query([])?.next()?.is_some() {
         bail!("foreign key check failed");
     }
 
-    let quick_check = tx.query_row("PRAGMA quick_check", [], |row| row.get::<_, String>(0))?;
-    if quick_check != "ok" {
-        bail!("SQLite quick check failed: {quick_check}");
+    if quick_check {
+        let result = tx.query_row("PRAGMA quick_check", [], |row| row.get::<_, String>(0))?;
+        if result != "ok" {
+            bail!("SQLite quick check failed: {result}");
+        }
     }
 
     let metadata_count = tx.query_row("SELECT count(*) FROM index_metadata", [], |row| {
@@ -670,6 +672,7 @@ mod tests {
             output,
             sessions_root: fixture.sessions_root(),
             rebuild: false,
+            quick_check: false,
             include_subsessions: false,
             include_empty_messages: false,
             include_exec: false,

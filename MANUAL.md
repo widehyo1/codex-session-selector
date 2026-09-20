@@ -16,6 +16,7 @@ not a shell command.
 --record-command COMMAND
 --replay-command COMMAND
 --no-refresh
+--quick-check
 --include-subsessions
 --include-empty-messages
 --include-exec
@@ -77,6 +78,7 @@ select-codex-session index --rebuild
 -o, --output PATH
 --sessions-root PATH
 --rebuild
+--quick-check
 --include-subsessions
 --include-empty-messages
 --include-exec
@@ -93,6 +95,14 @@ New and changed files are parsed; deleted sources and their derived rows are
 removed in the same transaction. A file changing during both parse attempts is
 deferred. If content changed while both file size and timestamp were restored,
 run `index --rebuild`.
+
+Unchanged refreshes skip SQLite `PRAGMA quick_check` by default. Refreshes
+with new, changed, or deleted sources, schema migrations, and index rebuilds
+still run it. Other consistency checks remain enabled on every refresh.
+Use `select-codex-session --quick-check` or `select-codex-session index
+--quick-check` to run it even when sources are unchanged. The selector option
+requires the internal refresh and cannot be combined with `--no-refresh` or
+`--record-command`.
 
 ## Replay
 

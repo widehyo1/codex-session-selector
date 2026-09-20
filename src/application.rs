@@ -81,6 +81,7 @@ fn refresh_database(options: &SelectOptions) -> Result<()> {
     let index_options = IndexOptions {
         output: options.db.clone(),
         rebuild: false,
+        quick_check: options.quick_check,
         include_subsessions: false,
         include_empty_messages: false,
         include_exec: false,

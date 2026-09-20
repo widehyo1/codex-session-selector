@@ -27,6 +27,7 @@ pub(crate) enum Command {
 pub(crate) struct SelectOptions {
     pub db: PathBuf,
     pub refresh: bool,
+    pub quick_check: bool,
     pub print_path: bool,
     pub include_subsessions: bool,
     pub include_empty_messages: bool,
@@ -40,6 +41,7 @@ pub(crate) struct IndexOptions {
     pub output: PathBuf,
     pub sessions_root: PathBuf,
     pub rebuild: bool,
+    pub quick_check: bool,
     pub include_subsessions: bool,
     pub include_empty_messages: bool,
     pub include_exec: bool,
@@ -56,6 +58,7 @@ impl SelectOptions {
         Ok(Self {
             db: home_dir()?.join("codex-session-info.sqlite3"),
             refresh: true,
+            quick_check: false,
             print_path: false,
             include_subsessions: false,
             include_empty_messages: false,
@@ -73,6 +76,7 @@ impl IndexOptions {
             output: home.join("codex-session-info.sqlite3"),
             sessions_root: home.join(".codex").join("sessions"),
             rebuild: false,
+            quick_check: false,
             include_subsessions: false,
             include_empty_messages: false,
             include_exec: false,
@@ -119,6 +123,7 @@ fn parse_select_args(args: impl Iterator<Item = String>) -> Result<CliAction> {
                 options.replay_command = Some(required_value(&mut args, &arg, "command")?);
             }
             "--no-refresh" => options.refresh = false,
+            "--quick-check" => options.quick_check = true,
             "--print-path" => options.print_path = true,
             "--include-subsessions" => options.include_subsessions = true,
             "--include-empty-messages" => options.include_empty_messages = true,
@@ -129,6 +134,11 @@ fn parse_select_args(args: impl Iterator<Item = String>) -> Result<CliAction> {
         }
     }
 
+    if options.quick_check && (!options.refresh || options.record_command.is_some()) {
+        bail!(
+            "--quick-check requires the internal index refresh; cannot combine with --no-refresh or --record-command"
+        );
+    }
     Ok(CliAction::Run(Command::Select(options)))
 }
 
@@ -144,6 +154,7 @@ fn parse_index_args(mut args: impl Iterator<Item = String>) -> Result<CliAction>
                 options.sessions_root = expand_home(&required_value(&mut args, &arg, "path")?)?;
             }
             "--rebuild" => options.rebuild = true,
+            "--quick-check" => options.quick_check = true,
             "--include-subsessions" => options.include_subsessions = true,
             "--include-empty-messages" => options.include_empty_messages = true,
             "--include-exec" => options.include_exec = true,
@@ -237,6 +248,7 @@ Selector options:
       --replay-command COMMAND   Optional external replay override
                                  default: internal replay
       --no-refresh               Do not refresh the SQLite index before opening
+      --quick-check              Run SQLite quick_check even when sources are unchanged
       --include-subsessions      Show subsessions from the canonical index
       --include-empty-messages   Show sessions without a non-empty first message
       --include-exec             Initially show exec records in replay
@@ -281,6 +293,7 @@ Options:
       --include-empty-messages   Compatibility option; canonical index always stores empty messages
       --include-exec             Compatibility option; canonical index always stores exec events
       --rebuild                  Ignore fingerprints and rebuild the canonical index
+      --quick-check              Run SQLite quick_check even when sources are unchanged
   -h, --help                     Show this help
   -V, --version                  Show version
 
@@ -340,12 +353,31 @@ mod tests {
             panic!("expected selector");
         };
         assert!(options.refresh);
+        assert!(!options.quick_check);
         assert!(!options.print_path);
         assert!(!options.include_subsessions);
         assert!(!options.include_empty_messages);
         assert!(!options.include_exec);
         assert_eq!(options.record_command, None);
         assert_eq!(options.replay_command, None);
+    }
+
+    #[test]
+    fn quick_check_options() {
+        for args in [vec!["--quick-check"], vec!["index", "--quick-check"]] {
+            match parse_args(strings(&args)).unwrap() {
+                CliAction::Run(Command::Select(options)) => assert!(options.quick_check),
+                CliAction::Run(Command::Index(options)) => assert!(options.quick_check),
+                _ => panic!("expected selector or index"),
+            }
+        }
+        let CliAction::Run(Command::Index(options)) = parse_args(strings(&["index"])).unwrap()
+        else {
+            panic!("expected index");
+        };
+        assert!(!options.quick_check);
+        assert!(parse_args(strings(&["--quick-check", "--no-refresh"])).is_err());
+        assert!(parse_args(strings(&["--record-command", "recorder", "--quick-check"])).is_err());
     }
 
     #[test]
