@@ -165,14 +165,13 @@ pub(crate) fn parse_session_file_data(
             });
         }
 
-        if first_message.is_none() {
-            if let Some(message) = session_event::normalize_message_record(&value)
-                && message.role == session_event::MessageRole::User
-                && !message.content.trim().is_empty()
-                && !is_environment_context_message(&message.content)
-            {
-                first_message = Some(message.content);
-            }
+        if first_message.is_none()
+            && let Some(message) = session_event::normalize_message_record(&value)
+            && message.role == session_event::MessageRole::User
+            && !message.content.trim().is_empty()
+            && !is_environment_context_message(&message.content)
+        {
+            first_message = Some(message.content);
         }
 
         if include_exec {
