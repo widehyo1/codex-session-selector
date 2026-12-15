@@ -212,6 +212,17 @@ fn escape_fts(value: &str) -> String {
 }
 
 impl SearchIndex {
+    pub(crate) fn modified_times(&self) -> Result<std::collections::HashMap<PathBuf, String>> {
+        let mut stmt = self.conn.prepare("SELECT path, strftime('%Y-%m-%dT%H:%M:%S', modified_secs, 'unixepoch') || printf('.%09dZ', modified_nanos) FROM source_files")?;
+        let rows = stmt.query_map([], |row| {
+            Ok((
+                PathBuf::from(row.get::<_, String>(0)?),
+                row.get::<_, String>(1)?,
+            ))
+        })?;
+        Ok(rows.collect::<rusqlite::Result<_>>()?)
+    }
+
     pub(crate) fn open(path: &Path, view: SessionView) -> Result<Self> {
         let conn = Connection::open_with_flags(path, OpenFlags::SQLITE_OPEN_READ_ONLY)
             .with_context(|| format!("failed to open {}", path.display()))?;
@@ -296,12 +307,12 @@ impl SearchIndex {
 
     fn query_unranked(&self) -> Result<Vec<SearchHit>> {
         let mut stmt = self.conn.prepare(
-            "SELECT path, id, timestamp, cwd, repository_url, branch,
-                    first_message, is_subsession
-             FROM sessions
-             WHERE (?1 = 1 OR is_subsession = 0)
-               AND (?2 = 1 OR has_nonempty_first_message = 1)
-             ORDER BY timestamp DESC, session_key DESC",
+            "SELECT s.path, s.id, s.timestamp, s.cwd, s.repository_url, s.branch,
+                    s.first_message, s.is_subsession
+             FROM sessions AS s JOIN source_files AS f ON f.source_key = s.source_key
+             WHERE (?1 = 1 OR s.is_subsession = 0)
+               AND (?2 = 1 OR s.has_nonempty_first_message = 1)
+             ORDER BY f.modified_secs DESC, f.modified_nanos DESC, s.timestamp DESC, s.session_key DESC",
         )?;
         let rows = stmt.query_map(
             params![

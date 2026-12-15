@@ -1,5 +1,11 @@
 # Changelog
 
+## 0.3.5
+
+- Show sessions by file modification time, with column sorting, filters, and a session details view.
+- Search replay entries and navigate highlighted matches; display event timestamps.
+- Copy resume commands with the session working directory.
+
 ## 0.3.3
 
 - Select the first verified user request rather than automatic `AGENTS.md` or

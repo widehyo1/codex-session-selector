@@ -7,14 +7,16 @@ use ratatui::{
     layout::{Constraint, Direction, Layout, Rect},
     style::{Color, Modifier, Style, Stylize},
     text::{Line, Span, Text},
-    widgets::{Block, Borders, Clear, List, ListItem, ListState, Paragraph, Wrap},
+    widgets::{
+        Block, Borders, Clear, HighlightSpacing, List, ListItem, ListState, Paragraph, Wrap,
+    },
 };
 
 use crate::{
     SessionRow, filter_sessions,
     indexer::search::{ContentScope, QueryError, SearchIndex, is_corruption},
     session_date, terminal,
-    ui::{bottom_scroll_offset, half_page_height, pane_content_area},
+    ui::{bottom_scroll_offset, fit_width, fit_width_tail, half_page_height, pane_content_area},
     ui_state::ExecVisibility,
 };
 
@@ -22,6 +24,7 @@ use crate::{
 enum Mode {
     Normal,
     Search,
+    ColumnSearch,
 }
 
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
@@ -76,16 +79,35 @@ pub(crate) struct SelectorApp {
     metadata_scroll: usize,
     message_scroll: u16,
     sessions_page_height: u16,
+    sessions_view_width: u16,
     message_page_height: u16,
     message_max_scroll: u16,
     show_help: bool,
     exec_visibility: ExecVisibility,
     status: Option<String>,
+    modified: std::collections::HashMap<PathBuf, String>,
+    header: bool,
+    column: usize,
+    filters: [String; 5],
+    sort: Option<(usize, bool)>,
+    saved_query: String,
+    saved_target: SearchTarget,
+    show_details: bool,
+    details_scroll: u16,
+    details_height: u16,
+    details_max: u16,
 }
 
 impl SelectorApp {
     pub(crate) fn new(search_index: SearchIndex, exec_visibility: ExecVisibility) -> Result<Self> {
-        let filtered = search_index.all_sessions()?;
+        let modified = search_index.modified_times()?;
+        let mut filtered = search_index.all_sessions()?;
+        filtered.sort_by(|a, b| {
+            modified
+                .get(&b.path)
+                .cmp(&modified.get(&a.path))
+                .then_with(|| a.path.cmp(&b.path))
+        });
         let total_rows = filtered.len();
         let show_subsession_badges = search_index.includes_subsessions();
         let mut list_state = ListState::default();
@@ -107,11 +129,23 @@ impl SelectorApp {
             metadata_scroll: 0,
             message_scroll: 0,
             sessions_page_height: 1,
+            sessions_view_width: 0,
             message_page_height: 1,
             message_max_scroll: 0,
             show_help: false,
             exec_visibility,
             status: None,
+            modified,
+            header: false,
+            column: 0,
+            filters: Default::default(),
+            sort: None,
+            saved_query: String::new(),
+            saved_target: SearchTarget::Metadata,
+            show_details: false,
+            details_scroll: 0,
+            details_height: 1,
+            details_max: 0,
         })
     }
 
@@ -143,6 +177,7 @@ impl SelectorApp {
         match result {
             Ok(rows) => {
                 self.filtered = rows;
+                self.apply_columns();
                 self.list_state
                     .select((!self.filtered.is_empty()).then_some(0));
                 self.message_scroll = 0;
@@ -151,6 +186,70 @@ impl SelectorApp {
             Err(error) => {
                 self.status = Some(format_search_error(&error));
             }
+        }
+    }
+
+    fn column_value<'a>(&'a self, row: &'a SessionRow, column: usize) -> &'a str {
+        match column {
+            0 => self
+                .modified
+                .get(&row.path)
+                .map(String::as_str)
+                .unwrap_or(""),
+            1 => row.cwd.as_deref().unwrap_or(""),
+            2 => row.branch.as_deref().unwrap_or(""),
+            3 => row.repository_url.as_deref().unwrap_or(""),
+            _ => &row.first_message,
+        }
+    }
+
+    fn apply_columns(&mut self) {
+        let mut rows = std::mem::take(&mut self.filtered);
+        rows.retain(|row| {
+            (1..5).all(|i| {
+                self.filters[i].split_whitespace().all(|term| {
+                    self.column_value(row, i)
+                        .to_lowercase()
+                        .contains(&term.to_lowercase())
+                })
+            })
+        });
+        if let Some((column, descending)) = self.sort {
+            rows.sort_by(|a, b| {
+                let left = self.column_value(a, column).to_lowercase();
+                let right = self.column_value(b, column).to_lowercase();
+                let ordering = match (left.is_empty(), right.is_empty()) {
+                    (true, false) => std::cmp::Ordering::Greater,
+                    (false, true) => std::cmp::Ordering::Less,
+                    _ if descending => right.cmp(&left),
+                    _ => left.cmp(&right),
+                };
+                ordering.then_with(|| a.path.cmp(&b.path))
+            });
+        }
+        self.filtered = rows;
+    }
+
+    fn ensure_column_visible(&mut self) {
+        if self.column == 0 {
+            self.metadata_scroll = 0;
+            return;
+        }
+        let widths = [20, 24, 18, 28];
+        let start = usize::from(self.show_subsession_badges) * 7
+            + widths[..self.column.min(4)]
+                .iter()
+                .map(|width| width + 3)
+                .sum::<usize>();
+        let width = widths
+            .get(self.column)
+            .copied()
+            .unwrap_or("First message".len() + 2);
+        let view = usize::from(self.sessions_view_width);
+        if start < self.metadata_scroll {
+            self.metadata_scroll = start;
+        } else if view > 0 && start + width > self.metadata_scroll + view {
+            self.metadata_scroll = (start + width).saturating_sub(view);
         }
     }
 
@@ -300,6 +399,34 @@ impl SelectorApp {
             return Some(SelectorAction::Quit);
         }
 
+        if self.show_details {
+            match key.code {
+                KeyCode::Esc | KeyCode::Char('i') | KeyCode::Char('q') => self.show_details = false,
+                KeyCode::Char('e') => self.toggle_exec_visibility(),
+                KeyCode::Char('j') | KeyCode::Down => {
+                    self.details_scroll =
+                        self.details_scroll.saturating_add(1).min(self.details_max)
+                }
+                KeyCode::Char('k') | KeyCode::Up => {
+                    self.details_scroll = self.details_scroll.saturating_sub(1)
+                }
+                KeyCode::Char('d') | KeyCode::PageDown => {
+                    self.details_scroll = self
+                        .details_scroll
+                        .saturating_add(half_page_height(self.details_height))
+                        .min(self.details_max)
+                }
+                KeyCode::Char('u') | KeyCode::PageUp => {
+                    self.details_scroll = self
+                        .details_scroll
+                        .saturating_sub(half_page_height(self.details_height))
+                }
+                KeyCode::Char('g') | KeyCode::Home => self.details_scroll = 0,
+                KeyCode::Char('G') | KeyCode::End => self.details_scroll = self.details_max,
+                _ => {}
+            }
+            return None;
+        }
         if self.show_help {
             match key.code {
                 KeyCode::Esc | KeyCode::Char('?') => self.show_help = false,
@@ -309,15 +436,106 @@ impl SelectorApp {
             return None;
         }
 
+        if self.mode == Mode::Normal && self.header {
+            match key.code {
+                KeyCode::Esc | KeyCode::Char('s') | KeyCode::Char('j') | KeyCode::Down => {
+                    self.header = false
+                }
+                KeyCode::Char('q') => return Some(SelectorAction::Quit),
+                KeyCode::Char('?') => self.show_help = true,
+                KeyCode::Tab => {
+                    self.header = false;
+                    self.toggle_focus();
+                }
+                KeyCode::Char('1'..='5') => {
+                    if let KeyCode::Char(c) = key.code {
+                        self.column = c as usize - '1' as usize;
+                    }
+                }
+                KeyCode::Left | KeyCode::Char('h') => self.column = self.column.saturating_sub(1),
+                KeyCode::Right | KeyCode::Char('l') => self.column = (self.column + 1).min(4),
+                KeyCode::Enter => {
+                    let selected = self.selected_path();
+                    self.sort = match self.sort {
+                        Some((c, true)) if c == self.column => Some((c, false)),
+                        Some((c, false)) if c == self.column => None,
+                        _ => Some((self.column, true)),
+                    };
+                    self.refresh_filter();
+                    if let Some(path) = selected {
+                        if let Some(index) = self.filtered.iter().position(|row| row.path == path) {
+                            self.list_state.select(Some(index));
+                        }
+                    }
+                }
+                KeyCode::Char('/') if self.column > 0 => {
+                    self.saved_query = self.filters[self.column].clone();
+                    self.mode = Mode::ColumnSearch;
+                }
+                KeyCode::Char('/') => {
+                    self.status = Some("modified is not searchable; Enter sorts it".into())
+                }
+                KeyCode::Char('c') => {
+                    self.filters = Default::default();
+                    self.sort = None;
+                    self.refresh_filter();
+                }
+                _ => {}
+            }
+            self.ensure_column_visible();
+            return None;
+        }
         match self.mode {
             Mode::Normal => match key.code {
-                KeyCode::Char('q') | KeyCode::Esc => Some(SelectorAction::Quit),
+                KeyCode::Char('q') => Some(SelectorAction::Quit),
+                KeyCode::Esc => {
+                    if !self.query.is_empty() {
+                        self.query.clear();
+                        self.refresh_filter();
+                        None
+                    } else if self.filters.iter().any(|x| !x.is_empty()) {
+                        self.filters = Default::default();
+                        self.refresh_filter();
+                        None
+                    } else if self.sort.is_some() {
+                        let selected = self.selected_path();
+                        self.sort = None;
+                        self.refresh_filter();
+                        if let Some(path) = selected {
+                            if let Some(i) = self.filtered.iter().position(|r| r.path == path) {
+                                self.list_state.select(Some(i));
+                            }
+                        }
+                        None
+                    } else {
+                        Some(SelectorAction::Quit)
+                    }
+                }
+                KeyCode::Char('s') => {
+                    self.focus = PaneFocus::Sessions;
+                    self.header = true;
+                    self.ensure_column_visible();
+                    None
+                }
+                KeyCode::Char('c') => {
+                    self.filters = Default::default();
+                    self.sort = None;
+                    self.refresh_filter();
+                    None
+                }
+                KeyCode::Char('i') if self.selected_row().is_some() => {
+                    self.details_scroll = 0;
+                    self.show_details = true;
+                    None
+                }
                 KeyCode::Enter => self.selected_path().map(SelectorAction::OpenReplay),
                 KeyCode::Char('e') if key.modifiers.is_empty() => {
                     self.toggle_exec_visibility();
                     None
                 }
                 KeyCode::Char('/') => {
+                    self.saved_query = self.query.clone();
+                    self.saved_target = self.search_target;
                     self.mode = Mode::Search;
                     None
                 }
@@ -395,7 +613,13 @@ impl SelectorApp {
             },
             Mode::Search => {
                 match key.code {
-                    KeyCode::Esc | KeyCode::Enter => self.mode = Mode::Normal,
+                    KeyCode::Esc => {
+                        self.query = self.saved_query.clone();
+                        self.search_target = self.saved_target;
+                        self.refresh_filter();
+                        self.mode = Mode::Normal;
+                    }
+                    KeyCode::Enter => self.mode = Mode::Normal,
                     KeyCode::Tab => self.next_search_target(),
                     KeyCode::Backspace => {
                         self.query.pop();
@@ -403,6 +627,26 @@ impl SelectorApp {
                     }
                     KeyCode::Char(ch) => {
                         self.query.push(ch);
+                        self.refresh_filter();
+                    }
+                    _ => {}
+                }
+                None
+            }
+            Mode::ColumnSearch => {
+                match key.code {
+                    KeyCode::Esc => {
+                        self.filters[self.column] = self.saved_query.clone();
+                        self.refresh_filter();
+                        self.mode = Mode::Normal;
+                    }
+                    KeyCode::Enter => self.mode = Mode::Normal,
+                    KeyCode::Backspace => {
+                        self.filters[self.column].pop();
+                        self.refresh_filter();
+                    }
+                    KeyCode::Char(ch) => {
+                        self.filters[self.column].push(ch);
                         self.refresh_filter();
                     }
                     _ => {}
@@ -461,6 +705,8 @@ fn render(frame: &mut Frame, app: &mut SelectorApp) {
 
     if app.show_help {
         render_help(frame);
+    } else if app.show_details {
+        render_details(frame, app);
     }
 }
 
@@ -476,6 +722,25 @@ fn render_header(frame: &mut Frame, area: Rect, app: &SelectorApp) {
         format!(" | /{}", app.query)
     };
 
+    let names = ["modified", "path", "branch", "repository", "first message"];
+    let mut summary = String::new();
+    if let Some((i, desc)) = app.sort {
+        summary.push_str(&format!(
+            " | sort: {}{}",
+            names[i],
+            if desc { "▼" } else { "▲" }
+        ));
+    }
+    let filters = app
+        .filters
+        .iter()
+        .enumerate()
+        .filter(|(_, f)| !f.is_empty())
+        .map(|(i, f)| format!("{}~{}", names[i], f))
+        .collect::<Vec<_>>();
+    if !filters.is_empty() {
+        summary.push_str(&format!(" | filter: {}", filters.join(" ")));
+    }
     let header = Line::from(vec![
         Span::styled(
             " Codex Sessions ",
@@ -487,57 +752,133 @@ fn render_header(frame: &mut Frame, area: Rect, app: &SelectorApp) {
             app.total_rows,
             app.exec_visibility.label()
         )),
+        Span::styled(summary, Style::default().fg(Color::Yellow)),
     ]);
 
     frame.render_widget(header, area);
 }
 
 fn render_list(frame: &mut Frame, area: Rect, app: &mut SelectorApp) {
-    app.sessions_page_height = pane_content_area(area).height.max(1);
+    let content = pane_content_area(area);
+    let parts = Layout::default()
+        .direction(Direction::Vertical)
+        .constraints([Constraint::Length(1), Constraint::Min(0)])
+        .split(content);
+    app.sessions_page_height = parts[1].height.max(1);
+    app.sessions_view_width = parts[1].width.saturating_sub(2);
+    if app.header {
+        app.ensure_column_visible();
+    }
+    let names = ["Modified", "Path", "Branch", "Repository", "First message"];
+    let colors = [
+        Color::Cyan,
+        Color::Green,
+        Color::Yellow,
+        Color::Magenta,
+        Color::White,
+    ];
+    let mut segments = Vec::new();
+    if app.show_subsession_badges {
+        segments.push((" ".repeat(7), Style::default()));
+    }
+    for (i, name) in names.iter().enumerate() {
+        if i > 0 {
+            segments.push((" | ".into(), Style::default().fg(Color::DarkGray)));
+        }
+        let mark = match app.sort {
+            Some((c, true)) if c == i => " ▼",
+            Some((c, false)) if c == i => " ▲",
+            _ => "",
+        };
+        let label = format!(
+            "{name}{mark}{}",
+            if app.filters[i].is_empty() { "" } else { "*" }
+        );
+        let label = if i < 4 {
+            fit_width(&label, [20, 24, 18, 28][i])
+        } else {
+            label
+        };
+        let style = Style::default().fg(colors[i]);
+        let style = if app.header && app.column == i {
+            style.add_modifier(Modifier::REVERSED)
+        } else {
+            style
+        };
+        segments.push((label, style));
+    }
+    let mut header = scrolled_segments(&segments, app.metadata_scroll);
+    header.spans.insert(0, Span::raw("  "));
+    frame.render_widget(
+        header.style(Style::default().add_modifier(Modifier::BOLD)),
+        parts[0],
+    );
 
     let items: Vec<ListItem> = app
         .filtered
         .iter()
         .map(|row| {
-            ListItem::new(metadata_line(
-                row,
-                app.show_subsession_badges,
-                app.metadata_scroll,
-            ))
+            let mut segments = metadata_segments(row, app.show_subsession_badges);
+            let offset = usize::from(app.show_subsession_badges);
+            segments[offset].0 = app
+                .modified
+                .get(&row.path)
+                .and_then(|s| s.get(..16))
+                .map(|s| format!("{s}Z"))
+                .unwrap_or_else(|| "-".into());
+            for (position, width) in [
+                (offset, 20),
+                (offset + 2, 24),
+                (offset + 4, 18),
+                (offset + 6, 28),
+            ] {
+                segments[position].0 = if position == offset + 2 || position == offset + 4 {
+                    fit_width_tail(&segments[position].0, width)
+                } else {
+                    fit_width(&segments[position].0, width)
+                };
+            }
+            segments.push((" | ".into(), Style::default().fg(Color::DarkGray)));
+            segments.push((
+                row.first_message.lines().next().unwrap_or("").to_string(),
+                Style::default(),
+            ));
+            ListItem::new(scrolled_segments(&segments, app.metadata_scroll))
         })
         .collect();
 
-    let title = if app.mode == Mode::Search {
+    let title = if app.mode != Mode::Normal {
         " Sessions [search] "
+    } else if app.header {
+        " Sessions [header] "
     } else if app.focus == PaneFocus::Sessions {
         " Sessions [focus] "
     } else {
         " Sessions "
     };
-
-    let border_style = if app.mode == Mode::Search {
+    let border_style = if app.mode != Mode::Normal {
         Style::default().fg(Color::Yellow)
     } else if app.focus == PaneFocus::Sessions {
         Style::default().fg(Color::Cyan)
     } else {
         Style::default()
     };
-
+    frame.render_widget(
+        Block::new()
+            .title(title)
+            .borders(Borders::ALL)
+            .border_style(border_style),
+        area,
+    );
     let list = List::new(items)
-        .block(
-            Block::new()
-                .title(title)
-                .borders(Borders::ALL)
-                .border_style(border_style),
-        )
         .highlight_style(
             Style::default()
                 .bg(Color::DarkGray)
                 .add_modifier(Modifier::BOLD),
         )
-        .highlight_symbol("▶ ");
-
-    frame.render_stateful_widget(list, area, &mut app.list_state);
+        .highlight_symbol("▶ ")
+        .highlight_spacing(HighlightSpacing::Always);
+    frame.render_stateful_widget(list, parts[1], &mut app.list_state);
 }
 
 fn render_message(frame: &mut Frame, area: Rect, app: &mut SelectorApp) {
@@ -587,6 +928,46 @@ fn render_message(frame: &mut Frame, area: Rect, app: &mut SelectorApp) {
     frame.render_widget(paragraph, area);
 }
 
+fn render_details(frame: &mut Frame, app: &mut SelectorApp) {
+    let Some(row) = app.selected_row() else {
+        return;
+    };
+    let modified = app
+        .modified
+        .get(&row.path)
+        .and_then(|s| s.get(..16))
+        .map(|s| format!("{s}Z"))
+        .unwrap_or_else(|| "-".into());
+    let text = format!(
+        "Date: {}\n\nFile modified (UTC): {}\n\nWorking directory: {}\n\nBranch: {}\n\nRepository: {}\n\nSession ID: {}\n\nFile: {}",
+        dash_empty(&session_date(row)),
+        modified,
+        dash_empty(row.cwd.as_deref().unwrap_or_default()),
+        dash_empty(row.branch.as_deref().unwrap_or_default()),
+        dash_empty(row.repository_url.as_deref().unwrap_or_default()),
+        dash_empty(row.id.as_deref().unwrap_or_default()),
+        row.path.display()
+    );
+    let area = centered_rect(80, 80, frame.area());
+    let content = pane_content_area(area);
+    app.details_height = content.height.max(1);
+    let paragraph = Paragraph::new(text).wrap(Wrap { trim: false });
+    app.details_max = bottom_scroll_offset(paragraph.line_count(content.width), content.height);
+    app.details_scroll = app.details_scroll.min(app.details_max);
+    let paragraph = paragraph
+        .block(
+            Block::new()
+                .title(format!(
+                    " Session details | exec: {}  e toggle  i/Esc/q close ",
+                    app.exec_visibility.label()
+                ))
+                .borders(Borders::ALL),
+        )
+        .scroll((app.details_scroll, 0));
+    frame.render_widget(Clear, area);
+    frame.render_widget(paragraph, area);
+}
+
 fn message_line_count(message: &str, width: u16) -> usize {
     Paragraph::new(message_text(message))
         .wrap(Wrap { trim: false })
@@ -610,6 +991,7 @@ fn render_footer(frame: &mut Frame, area: Rect, app: &SelectorApp) {
         .unwrap_or_default();
 
     let footer = match app.mode {
+        Mode::Normal if app.header => Line::from(" focus: header | 1-5 column  h/l move  Enter sort desc/asc/default  / filter  c clear  Esc/s/j back  q quit  ? help"),
         Mode::Normal => Line::from(vec![
             Span::raw(" focus: "),
             Span::styled(app.focus.label(), Style::default().fg(Color::Cyan)),
@@ -619,8 +1001,8 @@ fn render_footer(frame: &mut Frame, area: Rect, app: &SelectorApp) {
             Span::raw(" g/G first/last "),
             Span::raw(" h/l ←/→ x-scroll "),
             Span::raw(" Tab focus "),
-            Span::raw(" / search "),
-            Span::raw(" Enter replay "),
+            Span::raw(" / search  s columns  c clear "),
+            Span::raw(" Enter replay  i details "),
             Span::raw(" e exec "),
             Span::raw(" y copy-resume "),
             Span::raw(" q quit "),
@@ -628,6 +1010,10 @@ fn render_footer(frame: &mut Frame, area: Rect, app: &SelectorApp) {
             Span::raw(" ? help "),
             Span::styled(status, Style::default().fg(Color::Yellow)),
         ]),
+        Mode::ColumnSearch => Line::from(format!(
+            " filter: {} /{}  Enter accept (empty removes)  Esc cancel",
+            ["modified", "path", "branch", "repository", "first message"][app.column], app.filters[app.column]
+        )),
         Mode::Search => Line::from(vec![
             Span::raw(" search: "),
             Span::styled(app.search_target.label(), Style::default().fg(Color::Cyan)),
@@ -667,6 +1053,7 @@ fn render_help(frame: &mut Frame) {
         Line::raw("  l / Right       horizontal scroll session metadata right"),
         Line::raw("  0               reset horizontal scroll"),
         Line::raw(""),
+        Line::raw("Columns: s focus header; 1-5 or h/l select; Enter sorts; / filters; c clears."),
         Line::raw("Search"),
         Line::raw("  /               interactive search"),
         Line::raw("  Tab             cycle metadata/content:all/user/agent/exec"),
@@ -677,7 +1064,8 @@ fn render_help(frame: &mut Frame) {
         Line::raw("  Enter           replay the selected jsonl path"),
         Line::raw("                  return from replay to this selector when replay exits"),
         Line::raw("  e               toggle exec entries for the next replay"),
-        Line::raw("  y               copy `codex resume <session-id>` to clipboard"),
+        Line::raw("  i               show full session details"),
+        Line::raw("  y               copy resume command with working directory to clipboard"),
         Line::raw("  ?               toggle help"),
         Line::raw("  q / Ctrl-C      quit"),
     ])
@@ -686,11 +1074,6 @@ fn render_help(frame: &mut Frame) {
 
     frame.render_widget(Clear, area);
     frame.render_widget(help, area);
-}
-
-fn metadata_line(row: &SessionRow, show_subsession_badge: bool, scroll: usize) -> Line<'static> {
-    let segments = metadata_segments(row, show_subsession_badge);
-    scrolled_segments(&segments, scroll)
 }
 
 fn metadata_segments(row: &SessionRow, show_subsession_badge: bool) -> Vec<(String, Style)> {
@@ -758,10 +1141,18 @@ fn scrolled_segments(segments: &[(String, Style)], scroll: usize) -> Line<'stati
 }
 
 fn resume_command(row: &SessionRow) -> Option<String> {
-    row.id
-        .as_deref()
-        .filter(|id| !id.trim().is_empty())
-        .map(|id| format!("codex resume {id}"))
+    let id = row.id.as_deref().filter(|id| !id.trim().is_empty())?;
+    let command = format!("codex resume {}", shell_quote(id));
+    Some(
+        match row.cwd.as_deref().filter(|cwd| !cwd.trim().is_empty()) {
+            Some(cwd) => format!("cd {} && {command}", shell_quote(cwd)),
+            None => command,
+        },
+    )
+}
+
+fn shell_quote(value: &str) -> String {
+    format!("'{}'", value.replace('\'', "'\\''"))
 }
 
 fn dash_empty(value: &str) -> &str {
@@ -975,13 +1366,100 @@ mod tests {
     }
 
     #[test]
+    fn search_cancel_restores_target_and_escape_clears_one_layer() {
+        let (_fixture, mut app) = sample_app(ExecVisibility::Hidden);
+        app.handle_key(key(KeyCode::Char('/')));
+        app.handle_key(key(KeyCode::Tab));
+        app.handle_key(key(KeyCode::Esc));
+        assert_eq!(app.search_target, SearchTarget::Metadata);
+        app.filters[1] = "repo".into();
+        app.sort = Some((1, true));
+        app.handle_key(key(KeyCode::Esc));
+        assert!(app.filters[1].is_empty());
+        assert_eq!(app.sort, Some((1, true)));
+        app.handle_key(key(KeyCode::Esc));
+        assert_eq!(app.sort, None);
+    }
+
+    #[test]
+    fn session_details_are_modal_and_allow_exec_toggle() {
+        let (_fixture, mut app) = sample_app(ExecVisibility::Hidden);
+        app.handle_key(key(KeyCode::Char('i')));
+        assert!(app.show_details);
+        render_at(&mut app, 100, 30);
+        app.handle_key(key(KeyCode::Char('e')));
+        assert_eq!(app.exec_visibility, ExecVisibility::Shown);
+        app.handle_key(key(KeyCode::Esc));
+        assert!(!app.show_details);
+    }
+
+    #[test]
+    fn content_search_keeps_index_relevance_order() {
+        let (_fixture, mut app) = sample_app(ExecVisibility::Hidden);
+        let expected: Vec<_> = app
+            .search_index
+            .search_content("selector", ContentScope::All)
+            .unwrap()
+            .into_iter()
+            .map(|hit| hit.row.path)
+            .collect();
+        app.query = "selector".into();
+        app.search_target = SearchTarget::Content(ContentScope::All);
+        app.refresh_filter();
+        assert_eq!(
+            app.filtered
+                .iter()
+                .map(|row| row.path.clone())
+                .collect::<Vec<_>>(),
+            expected
+        );
+    }
+
+    #[test]
+    fn header_selection_scrolls_into_view_and_returns_to_list() {
+        let (_fixture, mut app) = sample_app(ExecVisibility::Hidden);
+        render_at(&mut app, 100, 18);
+        app.handle_key(key(KeyCode::Char('s')));
+        app.handle_key(key(KeyCode::Char('5')));
+        assert!(app.metadata_scroll > 0);
+        let start = 20 + 24 + 18 + 28 + 4 * 3;
+        assert!(start >= app.metadata_scroll);
+        assert!(start < app.metadata_scroll + usize::from(app.sessions_view_width));
+        app.handle_key(key(KeyCode::Char('1')));
+        assert_eq!(app.metadata_scroll, 0);
+        app.handle_key(key(KeyCode::Down));
+        assert!(!app.header);
+    }
+
+    #[test]
+    fn header_sort_filter_and_cancel() {
+        let (_fixture, mut app) = sample_app(ExecVisibility::Hidden);
+        app.handle_key(key(KeyCode::Char('s')));
+        app.handle_key(key(KeyCode::Char('5')));
+        app.handle_key(key(KeyCode::Enter));
+        assert_eq!(app.sort, Some((4, true)));
+        app.handle_key(key(KeyCode::Enter));
+        assert_eq!(app.sort, Some((4, false)));
+        app.handle_key(key(KeyCode::Char('/')));
+        for ch in "readme".chars() {
+            app.handle_key(key(KeyCode::Char(ch)));
+        }
+        assert_eq!(app.filtered.len(), 1);
+        app.handle_key(key(KeyCode::Esc));
+        assert!(app.filters[4].is_empty());
+        assert_eq!(app.filtered.len(), 2);
+        app.handle_key(key(KeyCode::Char('c')));
+        assert_eq!(app.sort, None);
+    }
+
+    #[test]
     fn resume_command_uses_session_id() {
         let mut rows = sample_rows();
         rows[0].id = Some("019e6ce6-08f8-77e0-ba64-f303967970e0".to_string());
 
         assert_eq!(
             resume_command(&rows[0]).as_deref(),
-            Some("codex resume 019e6ce6-08f8-77e0-ba64-f303967970e0")
+            Some("cd '/repo/alpha' && codex resume '019e6ce6-08f8-77e0-ba64-f303967970e0'")
         );
 
         rows[0].id = None;
@@ -1024,7 +1502,7 @@ mod tests {
 
         render_at(&mut app, 100, 18);
         app.handle_key(key(KeyCode::Char('d')));
-        assert_eq!(app.selected_index(), Some(7));
+        assert_eq!(app.selected_index(), Some(6));
 
         app.handle_key(key(KeyCode::Char('u')));
         assert_eq!(app.selected_index(), Some(0));
@@ -1032,7 +1510,7 @@ mod tests {
         app.handle_key(key(KeyCode::Char('G')));
         render_at(&mut app, 100, 18);
         assert_eq!(app.selected_index(), Some(19));
-        assert_eq!(app.list_state.offset(), 6);
+        assert_eq!(app.list_state.offset(), 7);
     }
 
     #[test]

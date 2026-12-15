@@ -45,6 +45,8 @@ select-codex-session replay ~/.codex/sessions/2026/08/07/rollout-....jsonl
 select-codex-session --include-exec
 ```
 
+Rows show the indexed file modification time in UTC, newest first. Press `s` to sort or filter by column. In replay, `/` searches entries and `n` / `N` navigate matches.
+
 The selector searches session metadata by default. Press `/` to search, `Tab`
 to select metadata or a content scope, and `e` to choose whether the next
 replay shows command-execution entries. With `--include-subsessions`, list rows

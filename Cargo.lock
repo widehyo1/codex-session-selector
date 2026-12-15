@@ -166,7 +166,7 @@ dependencies = [
 
 [[package]]
 name = "codex-session-selector"
-version = "0.3.4"
+version = "0.3.5"
 dependencies = [
  "anyhow",
  "arboard",
@@ -175,6 +175,7 @@ dependencies = [
  "rusqlite",
  "serde",
  "serde_json",
+ "unicode-width",
 ]
 
 [[package]]

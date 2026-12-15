@@ -36,9 +36,12 @@ not a shell command.
 | `h` / `l`, Left / Right | Horizontally scroll session metadata. |
 | `0` | Reset metadata horizontal scroll. |
 | `/` | Start a search. |
+| `s` | Focus the column header; use `1`–`5` or `h`/`l` to choose a column, `Enter` to cycle sort, and `/` to filter it. |
+| `c` | Clear column filters and sorting. |
+| `i` | Show full session details, including file modification time. |
 | `e` | Toggle initial execution visibility for the next replay. |
 | `Enter` | Replay the selected session. |
-| `y` | Copy `codex resume <session-id>`. |
+| `y` | Copy a resume command including the session working directory. |
 | `?` | Open help. |
 | `q`, Ctrl-C, Esc | Quit, or leave search/help when active. |
 
@@ -49,6 +52,9 @@ When `--include-subsessions` is active, every list row is prefixed with
 `[MAIN]` or `[SUB]`.
 
 ## Search
+
+Rows show indexed file modification time in UTC and default to newest first. Column filters match all words, ignoring case. Modified time reflects the last index refresh.
+
 
 Metadata search is case-insensitive all-term substring matching across the
 first message, cwd, repository URL, branch, timestamp, and date. Content
@@ -122,6 +128,9 @@ execution view.
 | `d` / `u`, PageDown / PageUp | Move or scroll by half a pane. |
 | `g` / `G`, Home / End | Go to the first or last timeline/detail position. |
 | `1` / `2` | Toggle timeline/detail fullscreen. |
+| `/` | Filter timeline entries by search words and highlight matches. |
+| `n` / `N` | Jump between matches in the detail pane. |
+| `Esc` | Clear the search filter (after leaving fullscreen). |
 | `f` | Toggle the focused pane fullscreen. |
 | `e` | Toggle command-execution entries. |
 | `y` | Copy detail text when the detail pane is focused. |
@@ -147,3 +156,5 @@ transaction. A dirty or inconsistent FTS index is rebuilt without replacing
 canonical session keys. `--no-refresh` requires schema v6. An older index is
 migrated by a normal refresh; an unknown schema requires `index --rebuild`,
 and a newer schema is never overwritten.
+
+Replay timeline rows show the event timestamp in UTC when the record provides one.

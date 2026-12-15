@@ -259,17 +259,20 @@ Selector options:
 Keys:
   Enter                          replay selected session, then return here
   /                              interactive search
+  s                              focus columns: 1-5/h/l select, Enter sort, / filter
+  c                              clear column filters and sorting
   Tab                            switch pane focus; while searching, cycle metadata/content scope
   j/k or Up/Down                 move selection or scroll the focused message by one line
   d/u or Page keys               move selection or scroll the focused pane by half its height
   g/G or Home/End                first/last selection or message top/bottom (last line visible)
   h/l or Left/Right              horizontal scroll session metadata
   0                              reset horizontal scroll
+  i                              show session details
   e                              toggle exec entries for replay
-  y                              copy `codex resume <session-id>` to clipboard
+  y                              copy resume command with working directory to clipboard
   ?                              show help
   q, Ctrl-C                      quit
-  Esc                            quit normally; leave search or help when open",
+  Esc                            clear search, filters or sorting; then quit",
         version = env!("CARGO_PKG_VERSION")
     )
 }
@@ -329,11 +332,13 @@ Keys:
   j/k or Up/Down     move or scroll, depending on focus
   d/u or Page keys   half-pane move or scroll
   g/G or Home/End    first/last event or detail top/bottom (last line visible)
+  /                  search timeline and detail
+  n/N                jump between detail matches
   1/2/f              fullscreen controls
   e                  toggle command execution entries
   y                  copy detail pane when detail is focused
   q, Ctrl-C          quit
-  Esc                quit normally; leave fullscreen or help when open",
+  Esc                leave fullscreen or clear search, then quit",
         version = env!("CARGO_PKG_VERSION")
     )
 }
